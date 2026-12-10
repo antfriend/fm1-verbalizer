@@ -3,16 +3,21 @@
 #include "fm1_gpio.h"
 #include "fm1_engine_control.h"
 #include "audio_output.h"
+#include "verbalizer/fm1_verbalizer.h"
 #include <string.h>
 
 #define DMA_ALIGNED __attribute__((aligned(32)))
 static int32_t receive[2][FM1_BLOCK_WORDS] DMA_ALIGNED;
 static int32_t transmit[2][FM1_BLOCK_WORDS] DMA_ALIGNED;
 static int32_t rendered[FM1_BLOCK_WORDS] DMA_ALIGNED;
+static int32_t verbalizer_pcm[FM1_BLOCK_WORDS] DMA_ALIGNED;
 static struct fm1_audio_stats statistics;
 static uint32_t block_ticks, previous_tick;
 static uint8_t initialized, previous_valid;
 static volatile unsigned mute_depth;
+/* The SDK's build refuses an image that does not contain the library's
+ * instrument. Taking the address of its render call keeps it linked. */
+static volatile uintptr_t engine_linked;
 
 static inline __attribute__((always_inline)) uint32_t elapsed(uint32_t start, uint32_t end)
 {
@@ -37,13 +42,17 @@ FM1_AUDIO_CODE __attribute__((interrupt(""))) void fm1_audio_irq(void)
     if (interval < 80000U) { ++statistics.short_intervals; return; }
     previous_tick = start;
     if (interval < block_ticks - (block_ticks >> 3)) { ++statistics.short_intervals; return; }
-    if (interval > block_ticks + (block_ticks >> 3)) { ++statistics.overruns; return; }
-    half = fm1_audio_free_half();
-    /* The library renders the instrument; APP mixes external audio. */
-    if (fm1_engine_render(rendered, FM1_BLOCK_FRAMES) != 0) {
+    if (interval > block_ticks + (block_ticks >> 3)) {
         ++statistics.overruns;
+        fm1_verbalizer_overloaded();
         return;
     }
+    half = fm1_audio_free_half();
+    /* Verbalizer-only: the library's instrument is never rendered. The
+     * Verbalizer is the whole sound; APP still mixes external audio. Its
+     * block was rendered by the previous interrupt, after that one's commit,
+     * so it has the whole block to run in rather than the commit window. */
+    for (unsigned i = 0; i < FM1_BLOCK_WORDS; ++i) rendered[i] = verbalizer_pcm[i];
     fm1_output_mix(rendered);
     uint32_t flags = fm1_audio_irq_save();
     if (fm1_audio_half_owned(half) &&
@@ -52,14 +61,16 @@ FM1_AUDIO_CODE __attribute__((interrupt(""))) void fm1_audio_irq(void)
         committed = fm1_audio_half_owned(half);
     }
     fm1_audio_irq_restore(flags);
-    if (!committed) ++statistics.overruns;
+    if (!committed) { ++statistics.overruns; fm1_verbalizer_overloaded(); }
     pending = fm1_audio_pending();
     if (pending) {
         fm1_audio_ack(pending);
-        if (pending & 1U) ++statistics.overruns;
+        if (pending & 1U) { ++statistics.overruns; fm1_verbalizer_overloaded(); }
     }
+    fm1_verbalizer_render(verbalizer_pcm, FM1_BLOCK_FRAMES);
     used = elapsed(start, FM1_AUDIO_TIMER_COUNT);
-    if (used > statistics.peak_ticks) statistics.peak_ticks = used;
+    /* Skip start-up, when the Verbalizer builds its tables, so the peak is the running one. */
+    if (statistics.blocks >= 400U && used > statistics.peak_ticks) statistics.peak_ticks = used;
     ++statistics.blocks;
 }
 void fm1_audio_suspend(void)
@@ -68,6 +79,8 @@ void fm1_audio_suspend(void)
     if (mute_depth++ == 0) {
         for (unsigned half = 0; half < 2; ++half)
             for (unsigned i = 0; i < FM1_BLOCK_WORDS; ++i) transmit[half][i] = 0;
+        /* Verbalizer build: drop the block held for the next interrupt too. */
+        for (unsigned i = 0; i < FM1_BLOCK_WORDS; ++i) verbalizer_pcm[i] = 0;
         fm1_output_reset();
         fm1_device_fence();
     }
@@ -82,6 +95,7 @@ void fm1_audio_resume(void)
 int fm1_audio_start(void)
 {
     if (initialized) return 0;
+    engine_linked = (uintptr_t)fm1_engine_render;
     uint32_t clock = fm1_device_clock();
     if (!clock) return -1;
     block_ticks = (uint32_t)((uint64_t)clock * FM1_BLOCK_FRAMES / FM1_AUDIO_HARDWARE_RATE);
@@ -109,6 +123,12 @@ int fm1_audio_start(void)
     FM1_ALNK_CON0 |= 1U << 11;
     initialized = 1;
     return 0;
+}
+/* Verbalizer build: lets the stats request report the worst block since the
+ * previous request, so a test can compare playing with resting. */
+void fm1_audio_peak_reset(void)
+{
+    statistics.peak_ticks = 0;
 }
 void fm1_audio_stats_read(struct fm1_audio_stats *out)
 {

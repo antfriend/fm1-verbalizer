@@ -7,6 +7,7 @@
 #include "fm1_engine_control.h"
 #include "audio_output.h"
 #include "fm1_audio_io.h"
+#include "verbalizer/fm1_verbalizer.h"
 #include <string.h>
 #include <stdlib.h>
 
@@ -45,6 +46,7 @@ void fm1_engine_stats_read(struct fm1_engine_stats *stats)
     stats->submitted = stats->completed = (uint32_t)(frames / FM1_BLOCK_FRAMES);
 }
 void fm1_control_request(void) {}
+void fm1_audio_peak_reset(void) {} /* Verbalizer build: the simulator keeps no peak */
 void fm1_audio_stats_read(struct fm1_audio_stats *stats)
 {
     if (!stats) return;
@@ -358,7 +360,8 @@ EXPORT("sim_render") const float *sim_render(void)
     while (midi_read != midi_write) {
         send(midi[midi_read].data, midi[midi_read].count); midi_read = (midi_read + 1) % MIDI_QUEUE;
     }
-    (void)fm1_engine_render(previous, FM1_BLOCK_FRAMES);
+    /* As in app/board/audio.c: only the Verbalizer is rendered. */
+    fm1_verbalizer_render(previous, FM1_BLOCK_FRAMES);
     fm1_output_mix(previous);
     frames += FM1_BLOCK_FRAMES; uint32_t next = (uint32_t)(frames * 1000U / 44100U);
     unsigned poll = now_ms / 10U != next / 10U; now_ms = next;

@@ -1,6 +1,6 @@
 # FM1 Open V14
 
-[English](README.md) · 简体中文
+[English](README.fm1_open.md) · 简体中文
 
 8 轨、8 槽采样、16 套 FX DEMO，已含 SDK（二进制库与接口头文件）。
 
