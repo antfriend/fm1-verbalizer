@@ -18,7 +18,8 @@ Good to know before you install:
 - Installing replaces the FM-1's own instrument, sequencer, projects and samples. Back them up first with M-VAVE's tools.
 - The words and consonants added to the original are rough: they have not been tuned by ear yet.
 - Known issue: hundreds of notes a second over USB MIDI, far beyond playing by hand, can restart the FM-1. It comes back by itself with the saved sound.
-- Tested on one FM-1: USB MIDI, Bluetooth MIDI and audio, SAVE, battery, and installing from and back to M-VAVE's V15. DIN MIDI and the FM-1 as a Bluetooth MIDI host have not been tried.
+- Tested on one FM-1: USB, DIN and Bluetooth MIDI, Bluetooth audio, SAVE, battery, and installing from and back to M-VAVE's V15. The FM-1 as a Bluetooth MIDI host has not been tried.
+- On an FM-1 that has had M-VAVE's V15 on it, the first SAVE asks "STOCK DATA THERE - SAVE TO REPLACE": press SAVE again within 3 seconds. It replaces the end of the stock sample bank, which the Verbalizer does not use.
 
 ## What changed from fm1_open
 
