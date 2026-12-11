@@ -11,5 +11,6 @@
   "cheat": "https://github.com/antfriend/MVAVE-FM1-Verbalizer/blob/main/docs/controls.md",
   "image": "fmhub-screen.png",
   "color": "#31FF31",
-  "sounds": "licensed: M-VAVE FM-1 V15 recovery image and its 128 factory voices, carried to go back to V15, Apache-2.0"
+  "sounds": "licensed: M-VAVE FM-1 V15 recovery image and its 128 factory voices, carried to go back to V15, Apache-2.0",
+  "verify": "hub-31cecba1"
 }
