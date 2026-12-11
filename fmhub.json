@@ -1,6 +1,5 @@
 {
   "what": "The Verbalizer: a four-voice vocal-tract synth that speaks phonemes and words from the keys, ported from the Propeller original. Unofficial; not affiliated with M-VAVE.",
-  "displayname": "Verbalizer",
   "author": "Dan Ray",
   "kinds": [
     "synth"
