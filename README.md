@@ -4,7 +4,7 @@ Unofficial firmware that turns the M-VAVE FM-1 into **The Verbalizer**, a four-v
 
 ![The Verbalizer on the FM-1's screen](fmhub-screen.png)
 
-The Verbalizer was first built on a Parallax Propeller. Its sound engine is a C port of Chip Gracey's `VocalTract`, which matches the original sample for sample, with his `StereoSpatializer` spreading the four voices from left to right. PLAY and REC sing his two "singing monks" demos, and an arranger takes them apart: SEQ opens pages where the hymn's four parts are re-voiced (on words or keystrokes too), muted, re-ordered and saved as six arrangements, which PLAY plays, the keys play over, and MIDI clock and transport keep in time.
+The Verbalizer was first built on a Parallax Propeller. Its sound engine is a C port of Chip Gracey's `VocalTract`, which matches the original sample for sample, with his `StereoSpatializer` spreading the four voices from left to right. PLAY sings his two "singing monks" demos, and an arranger takes them apart: SEQ opens pages where the hymn's four parts are re-voiced (on words or keystrokes too), muted, re-ordered, recorded over from the keys with REC, and saved as six arrangements, which PLAY plays, the keys play over (SEL makes them sing a part's voice), and MIDI clock and transport keep in time.
 
 This repository is the **complete source of the firmware**: M-VAVE's open FM-1 firmware, [fm1_open](https://github.com/m-vave/fm1_open) V14 (commit `4c7496d`), with the Verbalizer built in and the stock instrument taken out. The Verbalizer itself is developed in [antfriend/MVAVE-FM1-Verbalizer](https://github.com/antfriend/MVAVE-FM1-Verbalizer): the engine, its tests, the documentation and the installer that produces this tree.
 
@@ -41,7 +41,11 @@ powershell -ExecutionPolicy Bypass -File sdk\Build.ps1 -FirmwareOnly -Toolchain 
 powershell -ExecutionPolicy Bypass -File tools\Build-Web.ps1 -LocalPreview
 # install page with the firmware inside, pointing at this source
 powershell -ExecutionPolicy Bypass -File sdk\Build.ps1 -Package -Toolchain C:\JL\pi32 -SourceUrl <https URL of this tree at the release tag>
+# then replace the page's stock sample-bank step with the Verbalizer's quick start
+python tools\finish_install_page.py build\official-web\FM1-Official-Open-Source.html
 ~~~
+
+`tools/finish_install_page.py` (from the development repository's `firmware/`, MIT) changes the built page only: after an update, M-VAVE's page checks the stock sample bank, which the Verbalizer does not have, and then tells the player to write one, which can reach the sector where the Verbalizer keeps its SAVE. `sdk/Update.html.in` itself is checked by hash in `Build.ps1` and stays as M-VAVE wrote it. Release pages from 1.2.0 on are finished this way.
 
 Outputs: `build/dx7/generated/FM1_OFFICIAL_OPEN.fwsc` (the firmware package) and `build/official-web/FM1-Official-Open-Source.html` (a local install page). More detail, including the M-VAVE build options, is in [README.fm1_open.md](README.fm1_open.md#build).
 
