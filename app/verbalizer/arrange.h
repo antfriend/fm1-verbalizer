@@ -56,6 +56,7 @@ extern "C" {
 
 #define ARR_CLOCK_TIMEOUT  10000  /* tract samples (500 ms) without F8: the MIDI clock has gone */
 #define ARR_SPP_TICKS      6      /* a song position step: a sixteenth note */
+#define ARR_BAR_TICKS      96     /* four beats: a cue starts on the next bar */
 
 typedef enum {
     ARR_VOWEL,       /* the hymn's vowel, as the demo sings it */
@@ -80,7 +81,23 @@ typedef struct {
     uint16_t angle;        /* the spatializer's: 0 left, 0xFFFF right */
 } arr_part;
 
-/* About 50 bytes: small enough to keep several in flash (step 4). */
+/*
+ * A part's recorded phrase (REC): eight beats in sixteenths. Each step is a
+ * pitch in gp as written (the part's transpose is added when it plays), or
+ * ARR_TAKE_REST, or ARR_TAKE_TIE to hold the note before. It replaces the
+ * part's line in `phrase` (1..ARR_PHRASES; 0: no take) wherever that phrase
+ * plays; the rest of the phrase past eight beats is silent for the part.
+ */
+#define ARR_TAKE_STEPS 32
+#define ARR_STEP_TICKS 6
+#define ARR_TAKE_REST  0
+#define ARR_TAKE_TIE   0xFF
+typedef struct {
+    uint8_t phrase;
+    uint8_t step[ARR_TAKE_STEPS];
+} arr_take;
+
+/* About 200 bytes, 132 of them the takes: six fit one flash sector. */
 typedef struct {
     uint8_t  piece;                       /* monks_piece: native tempo, ORIGINAL timing */
     arr_part part[ARR_PARTS];
@@ -92,6 +109,7 @@ typedef struct {
     uint8_t  stagger;                     /* arr_stagger */
     uint8_t  canon_beats;                 /* CANON: each part this many beats after the one below */
     uint16_t knobs;                       /* the spatializer's knobs word: the echo */
+    arr_take take[ARR_PARTS];             /* recorded phrases, one a part */
 } arrangement;
 
 /* A note a part has reached, for a display: when, how long it sounds (0 if
@@ -117,7 +135,10 @@ typedef struct {
     uint8_t   sounding;    /* its last frame is voiced */
     uint8_t   audible;     /* not muted or soloed away, as last seen */
     uint8_t   lent;        /* its tract is lent to a key: it sings nothing */
+    uint8_t   take;        /* this phrase plays its take: note and end are steps */
     uint8_t   cue_seen;    /* the cue it has played (pl->cue_count) */
+    uint8_t   cue_noted;   /* the cue its bar was worked out for */
+    int32_t   cue_bar;     /* local tick of the bar where it takes that cue */
     uint8_t   pitch;       /* gp of its last note as written; a word's fade
                               falls away from it, so p.gp will not do */
     uint8_t   trail_next;  /* where the next mark goes in trail[] */
@@ -162,11 +183,33 @@ typedef struct {
     vb_voice      *singer;
     const uint8_t *tsr_pot;
     vb_capture     cap;      /* scratch: the note being sung by a singer */
+    /* REC (arr_record): armed, it records the part's next phrase from the
+     * keys; done, the take is in a.take[] and `takes` counts up */
+    uint8_t     rec_state;   /* ARR_REC_* */
+    uint8_t     rec_part;
+    uint8_t     rec_gp;      /* the key held, as written; 0 none */
+    uint8_t     rec_from;    /* the step it started on */
+    uint8_t     takes;       /* takes finished so far */
+    int32_t     rec_start;   /* local tick where the recorded phrase began */
+    arr_take    rec;         /* the take being recorded */
 } arr_player;
+
+enum { ARR_REC_OFF, ARR_REC_ARMED, ARR_REC_ON };
 
 /* The piece as written: every part sings it as the demo does, the four
  * phrases in order once, at the piece's own tempo, no stagger. */
 void arr_default(arrangement *a, monks_piece piece);
+
+/*
+ * Example arrangement n (0..5), for a first start, to show what the
+ * arranger does: 0 the hymn as written; 1 the four parts on words (AMEN,
+ * OH, LA, YEAH), looping; 2 Seven in canon, two beats apart, looping; 3 the
+ * phrases backwards (4 3 2 1), slower, with long fermatas, looping; 4 a
+ * quicker one on ROBOT, WOW and HELLO with the tenor muted, looping; 5 phrase
+ * 1 alone, looping: a place to try REC. Others give the hymn.
+ */
+#define ARR_EXAMPLES 6
+void arr_example(arrangement *a, unsigned n);
 
 /* The piece's own tempo, in BPM, rounded: the hymn's 86, Seven's 62. */
 unsigned arr_native_tempo(monks_piece piece);
@@ -220,10 +263,36 @@ int arr_lend(arr_player *pl, vocal_tract *const tract[ARR_PARTS], unsigned gp);
 int arr_lend_part(arr_player *pl, vocal_tract *const tract[ARR_PARTS], int part);
 void arr_return(arr_player *pl, int part);
 
-/* Play `phrase` (0..ARR_PHRASES-1) once when the current one ends, in place
- * of the chain's next slot; the chain then carries on from where it was.
- * Each part takes it at its own phrase end (in a canon, one after another).
- * A later cue replaces one not yet taken. */
+/*
+ * Keys that sing a part (vb_set_key_part, and REC): for a part on the
+ * hymn's VOWEL or SEVEN, its note shape at the key's pitch on a key's tract,
+ * at the part's level and untransposed (a take keeps the key's pitch).
+ * _attack lays the note's sounding frames; _hold, called whenever the tract
+ * has run dry while the key is down, holds its last sound a little longer;
+ * _release fades it. `p` is the key voice's running parameters.
+ */
+void arr_key_attack(arr_player *pl, int part, int key, vt_params *p, vocal_tract *vt);
+void arr_key_hold(const arr_player *pl, int part, const vt_params *p, vocal_tract *vt);
+void arr_key_release(const arr_player *pl, int part, vt_params *p, vocal_tract *vt);
+
+/*
+ * REC. arr_record(pl, part) arms recording for a part (-1 disarms, and
+ * drops a take in progress): when the part next enters a phrase, the keys
+ * are recorded for eight beats of it, quantised to sixteenths, while the
+ * part itself is silent so a key takes its voice. At that phrase's end the
+ * take replaces the part's line in that phrase (a.take[part]), pl->takes
+ * counts up, and REC is off again. Ignored under ORIGINAL timing.
+ * arr_record_key() gives it a key, at the key's pitch in gp, as it goes down
+ * or comes up; one note at a time, the newest wins.
+ */
+void arr_record(arr_player *pl, int part);   /* ignored under ORIGINAL */
+void arr_record_key(arr_player *pl, unsigned gp, bool down);
+
+/* Play `phrase` (0..ARR_PHRASES-1) once from the next bar (ARR_BAR_TICKS,
+ * counted from the start), cutting off what plays; then the chain carries
+ * on with the slot after the one that was cut off. Each part counts bars in
+ * its own time, so a canon keeps its offsets. A later cue replaces one not
+ * yet taken. */
 void arr_cue(arr_player *pl, unsigned phrase);
 
 /* MIDI song position: move to `tick` (ARR_SPP_TICKS a step). Notes that
