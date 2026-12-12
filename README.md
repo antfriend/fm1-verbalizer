@@ -4,7 +4,7 @@ Unofficial firmware that turns the M-VAVE FM-1 into **The Verbalizer**, a four-v
 
 ![The Verbalizer on the FM-1's screen](fmhub-screen.png)
 
-The Verbalizer was first built on a Parallax Propeller. Its sound engine is a C port of Chip Gracey's `VocalTract`, which matches the original sample for sample, with his `StereoSpatializer` spreading the four voices from left to right. PLAY and REC sing his two "singing monks" demos.
+The Verbalizer was first built on a Parallax Propeller. Its sound engine is a C port of Chip Gracey's `VocalTract`, which matches the original sample for sample, with his `StereoSpatializer` spreading the four voices from left to right. PLAY and REC sing his two "singing monks" demos, and an arranger takes them apart: SEQ opens pages where the hymn's four parts are re-voiced (on words or keystrokes too), muted, re-ordered and saved as six arrangements, which PLAY plays, the keys play over, and MIDI clock and transport keep in time.
 
 This repository is the **complete source of the firmware**: M-VAVE's open FM-1 firmware, [fm1_open](https://github.com/m-vave/fm1_open) V14 (commit `4c7496d`), with the Verbalizer built in and the stock instrument taken out. The Verbalizer itself is developed in [antfriend/MVAVE-FM1-Verbalizer](https://github.com/antfriend/MVAVE-FM1-Verbalizer): the engine, its tests, the documentation and the installer that produces this tree.
 

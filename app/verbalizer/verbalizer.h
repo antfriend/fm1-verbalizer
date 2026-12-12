@@ -10,6 +10,7 @@
 #define VERBALIZER_H
 
 #include "demo_monks.h"
+#include "arrange.h"
 #include "spatializer.h"
 #include "voice.h"
 
@@ -89,11 +90,16 @@ typedef struct {
     spatializer space;
     uint16_t space_buffer[2 * VB_SPACE_SIZE];
 
-    uint8_t  demo_state;                  /* VB_DEMO_* */
+    uint8_t  demo_state;                  /* VB_DEMO_*: a demo or an arrangement */
+    uint8_t  show;                        /* VB_SHOW_*: which of the two */
     monks    demo;
+    arr_player arr;
+    uint8_t  lent;                        /* voices an arrangement has lent to keys, a bit each */
+    uint32_t rendered;                    /* samples rendered: the MIDI clock's timer */
 } verbalizer;
 
 enum { VB_DEMO_OFF, VB_DEMO_PLAYING, VB_DEMO_FADING };
+enum { VB_SHOW_DEMO, VB_SHOW_ARRANGE };
 
 /* Reset everything: knobs at 0, Trigger/Sustain/Release mode, all silent,
  * crackle off, stereo on. */
@@ -175,11 +181,38 @@ void vb_all_keys_up(verbalizer *vb);
  * itself at the end of the piece. It never changes the knobs.
  */
 void vb_demo_start(verbalizer *vb, monks_piece piece);
-void vb_demo_stop(verbalizer *vb);
+void vb_demo_stop(verbalizer *vb);   /* stops an arrangement too */
 bool vb_demo_playing(const verbalizer *vb);
 
-/* True when no key is held, every voice has finished speaking and the demo
- * is not playing. */
+/*
+ * Play an arrangement of the demos' score (arrange.h) on the four voices, on
+ * the arranger's own clock, the parts placed and echoed as `a` says.
+ * Starting one stops a demo, and the other way round. Edits to vb->arr.a
+ * take effect as arr_scan() describes.
+ *
+ * Keys play over it: each key borrows a part's voice (arr_lend: a muted
+ * part's first, else the part singing nearest its pitch), plays as usual in
+ * the current mode, and gives it back once released and silent; the part
+ * comes back in with its next note. Formants mode borrows the bass. A mode
+ * change keeps the arrangement playing. vb_arrange_stop() fades the parts
+ * and leaves the keys sounding.
+ */
+void vb_arrange_start(verbalizer *vb, const arrangement *a);
+void vb_arrange_stop(verbalizer *vb);
+bool vb_arrange_playing(const verbalizer *vb);
+
+/*
+ * MIDI clock and transport, through vb_midi(): F8 clock, FA start, FB
+ * continue, FC stop and F2 song position play the arrangement in vb->arr.a
+ * (the hymn as written until changed), as arrange.h describes. Start plays
+ * it from the top; stop fades it out and keeps its place for continue; song
+ * position moves it, starting it stopped if nothing is playing. With sync
+ * ARR_SYNC_INT all five are ignored. The default is ARR_SYNC_AUTO.
+ */
+void vb_set_sync(verbalizer *vb, arr_sync sync);
+
+/* True when no key is held, every voice has finished speaking and no demo
+ * or arrangement is playing. */
 bool vb_idle(const verbalizer *vb);
 
 /*
