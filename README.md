@@ -51,7 +51,7 @@ Outputs: `build/dx7/generated/FM1_OFFICIAL_OPEN.fwsc` (the firmware package) and
 
 ## Licences and credits
 
-- The firmware, like fm1_open, is **GPL-3.0 with the FM1 SDK linking exception**: see [LICENSE.md](LICENSE.md). The binary SDK keeps its own terms: see [THIRD_PARTY.md](THIRD_PARTY.md). Both apply to any build you distribute.
+- The firmware, like fm1_open, is **GPL-3.0 with the FM1 SDK linking exception**: see [LICENSING.md](LICENSING.md) for the notice and the exception, and [LICENSE](LICENSE) for the GPL. The binary SDK keeps its own terms: see [THIRD_PARTY.md](THIRD_PARTY.md). Both apply to any build you distribute.
 - `VocalTract`, `StereoSpatializer` and the singing demos: Chip Gracey, Parallax, MIT. Their notices are kept in the files under `app/verbalizer/`.
 - The Verbalizer and its engine port: Dan Ray, MIT where the files say so.
 - fm1_open: M-VAVE (珠海笙科智能科技有限公司).

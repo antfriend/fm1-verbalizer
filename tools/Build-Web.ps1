@@ -134,7 +134,7 @@ $replacements = @{
     '/*FM1_SIM_SCRIPT*/'=[IO.File]::ReadAllText((Join-Path $root 'sdk/Simulator.js'))
     '/*FM1_SAMPLE_SCRIPT*/'=[IO.File]::ReadAllText((Join-Path $root 'sdk/Samples.js'))
 }
-foreach ($file in @('THIRD_PARTY.md','LICENSE.md')) {
+foreach ($file in @('THIRD_PARTY.md','LICENSING.md','LICENSE')) {
     $notice = [IO.File]::ReadAllText((Join-Path $root $file))
     if ($file -ceq 'THIRD_PARTY.md' -and !$notice.StartsWith('# Third-party notices')) { throw 'Use the public distribution notices.' }
     $notices += "`n===== $file =====`n" + $notice

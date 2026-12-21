@@ -63,4 +63,4 @@ The [per-track tuning API](app/instrument.h) supports custom tuning; a dedicated
 
 ## License
 
-APP: [GPLv3 with the FM1 SDK linking exception](LICENSE.md). The device engine is supplied as a binary SDK with separate terms. Retain the applicable [SDK terms, third-party licenses and contributor notices](THIRD_PARTY.md) when distributing builds.
+APP: [GPLv3 with the FM1 SDK linking exception](LICENSING.md). The device engine is supplied as a binary SDK with separate terms. Retain the applicable [SDK terms, third-party licenses and contributor notices](THIRD_PARTY.md) when distributing builds.

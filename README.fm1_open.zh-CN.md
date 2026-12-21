@@ -63,4 +63,4 @@ $env:FM1_PI32_TOOLCHAIN = 'C:\JL\pi32'
 
 ## 许可
 
-APP 采用 [GPLv3＋FM1 SDK 链接例外](LICENSE.md)。设备引擎以二进制 SDK 提供，遵循单独条款。分发时请保留适用的 [SDK 条款、第三方许可和贡献者声明](THIRD_PARTY.md)。
+APP 采用 [GPLv3＋FM1 SDK 链接例外](LICENSING.md)。设备引擎以二进制 SDK 提供，遵循单独条款。分发时请保留适用的 [SDK 条款、第三方许可和贡献者声明](THIRD_PARTY.md)。
