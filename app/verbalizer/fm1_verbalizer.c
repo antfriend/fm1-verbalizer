@@ -70,9 +70,16 @@ static volatile uint16_t clock_bpm;
 /* The arrangements, as the control task keeps them, and which is chosen.
  * The engine gets a copy through a one-place mailbox: the task fills it
  * when it is empty, the audio interrupt empties it. */
-static arrangement songs[FM1_VERBALIZER_SONGS];
-static uint8_t songs_ready, song, slot, mailed_slot;
+enum { SLOT_SEQUENCE = FM1_VERBALIZER_SONGS, SLOT_TEMPLATE = SLOT_SEQUENCE + FM1_VERBALIZER_SEQUENCES,
+       SLOTS = SLOT_TEMPLATE + FM1_VERBALIZER_TEMPLATES };
+/* the arrangements, then each sequence's and template's parts, tempo and
+ * echo; a template's, and its pattern, are worked out from its settings */
+static arrangement songs[SLOTS];
+static arr_pattern patterns[FM1_VERBALIZER_SEQUENCES + FM1_VERBALIZER_TEMPLATES];
+static song_template templates[FM1_VERBALIZER_TEMPLATES];
+static uint8_t songs_ready, song = FM1_SONG_TEMPLATE, slot = SLOT_TEMPLATE, mailed_slot;
 static arrangement mail;
+static arr_pattern mail_pattern;   /* no bars: an arrangement */
 static volatile uint8_t mail_full;
 static uint8_t mail_wanted;
 
@@ -127,6 +134,60 @@ int fm1_verbalizer_set_crackle(unsigned on)
     return result;
 }
 
+/* Notes played while a sequence is being written: filled with the queue's
+ * lock held, emptied by the control task. */
+#define EVENTS 16U /* power of two */
+static fm1_note_event events[EVENTS];
+static volatile uint32_t events_in, events_out;
+static volatile uint8_t events_on;
+
+void fm1_verbalizer_note_events(int on)
+{
+    uint32_t flags;
+
+    if ((on != 0) == events_on)
+        return;
+    flags = queue_lock();
+    events_on = on != 0;
+    events_out = events_in;
+    queue_unlock(flags);
+}
+
+int fm1_verbalizer_next_note(fm1_note_event *out)
+{
+    if (events_out == events_in)
+        return 0;
+    *out = events[events_out & (EVENTS - 1U)];
+    events_out = events_out + 1U;
+    return 1;
+}
+
+/* Caller holds the lock. */
+static void note_event(unsigned status, unsigned note, unsigned velocity)
+{
+    fm1_note_event *e = &events[events_in & (EVENTS - 1U)];
+    int gp = ((int)note - 20) * 4;      /* as voice.c pitches a key */
+
+    if (events_in - events_out >= EVENTS)
+        return;
+    e->gp = (uint8_t)(gp < 4 ? 4 : gp > 228 ? 228 : gp);
+    e->down = (status & 0xf0U) == 0x90U && velocity;
+    e->tick = (int16_t)arr_pattern_tick(&instrument.arr);
+    events_in = events_in + 1U;
+}
+
+static void template_default(unsigned i)
+{
+    tpl_default(&templates[i], &songs[SLOT_TEMPLATE + i], (tpl_kind)i);
+    tpl_expand(&templates[i], &songs[SLOT_TEMPLATE + i], &patterns[FM1_VERBALIZER_SEQUENCES + i]);
+}
+
+/* Sequence i starts as a backing to sing over: template i's first bars. */
+static void sequence_default(unsigned i)
+{
+    tpl_sequence(&songs[SLOT_SEQUENCE + i], &patterns[i], (tpl_kind)i);
+}
+
 static void songs_init(void)
 {
     unsigned i;
@@ -136,16 +197,21 @@ static void songs_init(void)
     /* nothing saved: ARR 1 the hymn as written, ARR 2-6 examples */
     for (i = 0; i < FM1_VERBALIZER_SONGS; i++)
         arr_example(&songs[i], i);
+    for (i = 0; i < FM1_VERBALIZER_SEQUENCES; i++)
+        sequence_default(i);
+    for (i = 0; i < FM1_VERBALIZER_TEMPLATES; i++)
+        template_default(i);
     songs_ready = 1;
+    mail_wanted = 1;     /* the engine starts with the hymn as written */
 }
 
 void fm1_verbalizer_poll(void)
 {
     uint32_t flags;
 
+    songs_init();
     if (take_count != take_seen) {
         flags = queue_lock();
-        songs_init();
         songs[mailed_slot].take[take_part & (ARR_PARTS - 1U)] = take_box;
         take_seen = take_count;
         queue_unlock(flags);
@@ -155,6 +221,10 @@ void fm1_verbalizer_poll(void)
         return;
     flags = queue_lock();
     mail = songs[slot];
+    if (slot >= SLOT_SEQUENCE)
+        mail_pattern = patterns[slot - SLOT_SEQUENCE];
+    else
+        mail_pattern.bars = 0;
     mailed_slot = slot;
     mail_full = 1;
     mail_wanted = 0;
@@ -205,9 +275,34 @@ unsigned fm1_verbalizer_song(void)
     return song;
 }
 
-unsigned fm1_verbalizer_slot(void)
+arr_pattern *fm1_verbalizer_pattern(void)
 {
-    return slot;
+    songs_init();
+    return slot >= SLOT_SEQUENCE ? &patterns[slot - SLOT_SEQUENCE] : 0;
+}
+
+song_template *fm1_verbalizer_template(void)
+{
+    songs_init();
+    return slot >= SLOT_TEMPLATE ? &templates[slot - SLOT_TEMPLATE] : 0;
+}
+
+void fm1_verbalizer_template_reset(void)
+{
+    if (!fm1_verbalizer_template())
+        return;
+    template_default(slot - SLOT_TEMPLATE);
+    mail_wanted = 1;
+    fm1_verbalizer_poll();
+}
+
+void fm1_verbalizer_sequence_reset(void)
+{
+    if (slot < SLOT_SEQUENCE || slot >= SLOT_TEMPLATE)
+        return;
+    sequence_default(slot - SLOT_SEQUENCE);
+    mail_wanted = 1;
+    fm1_verbalizer_poll();
 }
 
 arrangement *fm1_verbalizer_edit(void)
@@ -221,7 +316,13 @@ int fm1_verbalizer_commit(void)
     arrangement *a = fm1_verbalizer_edit();
     unsigned i, sevens = 0;
 
+    if (slot >= SLOT_TEMPLATE) {
+        tpl_clamp(&templates[slot - SLOT_TEMPLATE]);
+        tpl_expand(&templates[slot - SLOT_TEMPLATE], a, &patterns[slot - SLOT_SEQUENCE]);
+    }
     arr_clamp(a);
+    if (slot >= SLOT_SEQUENCE)
+        arr_pattern_clamp(&patterns[slot - SLOT_SEQUENCE]);
     /* the piece, for the ORIGINAL stagger's timing: Seven if all sing it */
     for (i = 0; i < ARR_PARTS; i++)
         sevens += a->part[i].sings == ARR_SEVEN;
@@ -233,22 +334,43 @@ int fm1_verbalizer_commit(void)
 
 static volatile uint8_t demo_playing;
 
+/* Where a song is kept: a sequence's, a template's or an arrangement's slot. A demo has
+ * none: the last arrangement stays the one edited, or the first if it was
+ * another kind of song. */
+static unsigned slot_of(unsigned choice)
+{
+    if (choice < FM1_SONG_TEMPLATE)
+        return SLOT_SEQUENCE + choice - FM1_SONG_SEQUENCE;
+    if (choice < FM1_SONG_ARRANGEMENT)
+        return SLOT_TEMPLATE + choice - FM1_SONG_TEMPLATE;
+    if (choice < FM1_SONG_SEVEN)
+        return choice - FM1_SONG_ARRANGEMENT;
+    return slot < SLOT_SEQUENCE ? slot : 0U;
+}
+
+/* What vb_switch and DEMO call a song. */
+static unsigned play_of(unsigned choice)
+{
+    return choice == FM1_SONG_HYMN ? VB_PLAY_HYMN : choice == FM1_SONG_SEVEN ? VB_PLAY_SEVEN
+                                                                            : VB_PLAY_ARRANGEMENT;
+}
+
 int fm1_verbalizer_set_song(unsigned choice)
 {
-    if (choice >= FM1_SONG_ARRANGEMENT + FM1_VERBALIZER_SONGS)
+    if (choice >= FM1_SONG_COUNT)
         return -1;
     if (choice == song)
         return 0;
     song = (uint8_t)choice;
-    if (choice >= FM1_SONG_ARRANGEMENT && slot != choice - FM1_SONG_ARRANGEMENT) {
-        slot = (uint8_t)(choice - FM1_SONG_ARRANGEMENT);
+    if (slot != slot_of(choice)) {
+        slot = (uint8_t)slot_of(choice);
         (void)fm1_verbalizer_commit();
     }
     if (demo_playing) {
         /* something plays: the new song takes over, on the arrangement's
          * next bar (vb_switch) */
         uint32_t flags = queue_lock();
-        int result = put(SWITCH, choice >= FM1_SONG_ARRANGEMENT ? DEMO_ARRANGEMENT : choice + 1U, 0);
+        int result = put(SWITCH, play_of(choice), 0);
 
         queue_unlock(flags);
         return result;
@@ -276,10 +398,11 @@ void fm1_verbalizer_view(fm1_arranger_view *out)
     out->rec_part = pl->rec_part;
     out->rec_phrase = pl->rec.phrase;
     out->lent = out->takes_on = 0;
+    out->loop_tick = (int16_t)(out->running ? arr_pattern_tick(pl) : -1);
     for (i = 0; i < ARR_PARTS; i++) {
         if (pl->v[i].lent)
             out->lent |= (uint8_t)(1U << i);
-        if (pl->v[i].take)
+        if (pl->v[i].take && !pl->pat.bars)
             out->takes_on |= (uint8_t)(1U << i);
         out->slot[i] = pl->v[i].slot;
         out->trail_next[i] = pl->v[i].trail_next;
@@ -296,12 +419,8 @@ int fm1_verbalizer_play(void)
 
     if (demo_playing)
         what = 0;
-    else if (song == FM1_SONG_HYMN)
-        what = 1;
-    else if (song == FM1_SONG_SEVEN)
-        what = 2;
     else {
-        what = DEMO_ARRANGEMENT;
+        what = play_of(song);
         fm1_verbalizer_poll();   /* the latest edits first, if there is room */
     }
     flags = queue_lock();
@@ -434,13 +553,30 @@ int fm1_verbalizer_set_mode(unsigned next)
 
 #define STORE_MAGIC_1 0x31424256U /* "VBB1": 1.0.x, the knobs */
 #define STORE_MAGIC_2 0x32424256U /* "VBB2": 1.1.x, and the arranger */
-#define STORE_MAGIC   0x33424256U /* "VBB3": and REC's takes */
+#define STORE_MAGIC_3 0x33424256U /* "VBB3": 1.2 to 1.4, and REC's takes */
+#define STORE_MAGIC_4 0x34424256U /* "VBB4": and the sequences; words a knob step of 10 apart
+                                     (never released) */
+#define STORE_MAGIC_5 0x35424256U /* "VBB5": and two song templates (never released) */
+#define STORE_MAGIC_6 0x36424256U /* "VBB6": and four (never released) */
+#define STORE_MAGIC   0x37424256U /* "VBB7": and room for eight */
 
 /* Version 1 is the first three fields and its check. Version 2 adds the
  * rest; the arrangements are stored as the engine's struct, so a change to
  * it needs a new version. Version 3's arrangements add the takes at their
- * end, so version 2's are each a 62-byte start of one (offsetof take). */
+ * end, so version 2's are each a 62-byte start of one (offsetof take).
+ * Version 4 adds the sequences after them, version 5 two templates,
+ * version 6 four, and version 7 room for eight, each with its check after
+ * its templates. */
 #define V2_SONG_BYTES 62U
+/* With a sequence's bars: it has its song's feel (tpl_feel); and it was
+ * saved by a build whose sequences start as backings. Without the second an
+ * empty one was never written, and becomes its backing. */
+#define SEQ_FEEL 0x80U
+#define SEQ_KEPT 0x40U
+#define STORED_TEMPLATES 8U
+#define V5_TEMPLATES 2U
+#define V6_TEMPLATES 4U
+typedef char templates_fit_the_record[FM1_VERBALIZER_TEMPLATES <= STORED_TEMPLATES ? 1 : -1];
 struct stored {
     uint32_t magic;
     uint32_t mode;
@@ -448,10 +584,29 @@ struct stored {
     uint32_t check_1;
     uint8_t stereo, crackle, sync, song, slot, spare[3];
     arrangement songs[FM1_VERBALIZER_SONGS];
+    /* version 3's check is here */
+    struct {
+        arr_part part[ARR_PARTS];
+        uint16_t tempo, knobs;
+        uint8_t bars, step[ARR_PARTS][ARR_SEQ_STEPS];
+    } sequence[FM1_VERBALIZER_SEQUENCES];
+    /* version 4's check is here */
+    struct {
+        uint16_t tempo;
+        uint8_t used;     /* 0: nothing stored for this one */
+        uint8_t spare;
+        song_template settings;
+    } template[STORED_TEMPLATES];
     uint32_t check;
 };
+typedef char record_fits_its_sector[sizeof(struct stored) <= 4096 ? 1 : -1];
 
-/* About 1,240 bytes: kept off the control task's stack. */
+/* `song` in a record: its numbers from before the sequences, which keep. */
+enum { STORED_HYMN, STORED_SEVEN, STORED_ARRANGEMENT,
+       STORED_SEQUENCE = STORED_ARRANGEMENT + FM1_VERBALIZER_SONGS,
+       STORED_TEMPLATE = STORED_SEQUENCE + FM1_VERBALIZER_SEQUENCES };
+
+/* About 3,600 bytes: kept off the control task's stack. */
 static struct stored record;
 
 STORE_CODE static uint32_t check_of(const struct stored *r, size_t bytes)
@@ -465,17 +620,39 @@ STORE_CODE static uint32_t check_of(const struct stored *r, size_t bytes)
     return check;
 }
 
+STORE_CODE static unsigned song_to_store(unsigned s)
+{
+    return s == FM1_SONG_HYMN ? STORED_HYMN : s == FM1_SONG_SEVEN ? STORED_SEVEN
+         : s >= FM1_SONG_ARRANGEMENT ? s - FM1_SONG_ARRANGEMENT + STORED_ARRANGEMENT
+         : s >= FM1_SONG_TEMPLATE ? s - FM1_SONG_TEMPLATE + STORED_TEMPLATE
+                                     : s - FM1_SONG_SEQUENCE + STORED_SEQUENCE;
+}
+
+STORE_CODE static unsigned song_from_store(unsigned s)
+{
+    return s == STORED_SEVEN ? FM1_SONG_SEVEN
+         : s >= STORED_TEMPLATE + FM1_VERBALIZER_TEMPLATES || s < STORED_ARRANGEMENT ? FM1_SONG_HYMN
+         : s >= STORED_TEMPLATE ? s - STORED_TEMPLATE + FM1_SONG_TEMPLATE
+         : s >= STORED_SEQUENCE ? s - STORED_SEQUENCE + FM1_SONG_SEQUENCE
+                                : s - STORED_ARRANGEMENT + FM1_SONG_ARRANGEMENT;
+}
+
 STORE_CODE int fm1_verbalizer_load(uint32_t offset)
 {
-    unsigned i;
+    unsigned i, part;
 
     if (fm1_flash_read(offset, &record, sizeof record) || record.mode > VB_MODE_FORMANTS)
         return -1;
     if (record.magic == STORE_MAGIC_1) {
         if (record.check_1 != check_of(&record, offsetof(struct stored, check_1)))
             return -1;
-    } else if (record.magic == STORE_MAGIC_2) {
-        size_t end = offsetof(struct stored, songs) + FM1_VERBALIZER_SONGS * V2_SONG_BYTES;
+    } else if (record.magic == STORE_MAGIC_2 || record.magic == STORE_MAGIC_3 || record.magic == STORE_MAGIC_4 ||
+               record.magic == STORE_MAGIC_5 || record.magic == STORE_MAGIC_6) {
+        size_t end = record.magic >= STORE_MAGIC_5 ? offsetof(struct stored, template) + sizeof record.template[0] *
+                     (record.magic == STORE_MAGIC_5 ? V5_TEMPLATES : V6_TEMPLATES)
+                   : record.magic == STORE_MAGIC_4 ? offsetof(struct stored, template)
+                   : offsetof(struct stored, songs) + FM1_VERBALIZER_SONGS *
+                     (record.magic == STORE_MAGIC_2 ? V2_SONG_BYTES : sizeof(arrangement));
         uint32_t check;
 
         vb_copy(&check, (const uint8_t *)&record + end, sizeof check);
@@ -487,8 +664,14 @@ STORE_CODE int fm1_verbalizer_load(uint32_t offset)
     }
     for (i = 0; i < sizeof patch; i++)
         patch[0][i] = record.patch[0][i];
+    if (record.magic < STORE_MAGIC_4) {
+        /* up to 1.4 a word was 15 of the knob wide */
+        uint8_t *word = &patch[VB_MODE_WORDS][VB_POT_WORD];
+
+        *word = VB_WORD_POT(*word / 15U);
+    }
     if (record.magic != STORE_MAGIC_1) {
-        songs_ready = 1;
+        songs_init();    /* the sequences, where the record has none */
         for (i = 0; i < FM1_VERBALIZER_SONGS; i++) {
             if (record.magic == STORE_MAGIC_2) {
                 /* version 2: the arrangements without takes, packed */
@@ -500,8 +683,45 @@ STORE_CODE int fm1_verbalizer_load(uint32_t offset)
             }
             arr_clamp(&songs[i]);
         }
+        if (record.magic >= STORE_MAGIC_4)
+            for (i = 0; i < FM1_VERBALIZER_SEQUENCES; i++) {
+                arrangement *a = &songs[SLOT_SEQUENCE + i];
+                unsigned bars = record.sequence[i].bars, steps = 0;
+
+                for (part = 0; part < ARR_PARTS * ARR_SEQ_STEPS; part++)
+                    steps |= record.sequence[i].step[part / ARR_SEQ_STEPS][part % ARR_SEQ_STEPS];
+                if (!steps && !(bars & SEQ_KEPT))
+                    continue;
+                vb_copy(a->part, record.sequence[i].part, sizeof a->part);
+                a->tempo = record.sequence[i].tempo;
+                a->knobs = record.sequence[i].knobs;
+                vb_fill(&patterns[i], 0, sizeof patterns[i]);
+                if (bars & SEQ_FEEL)
+                    tpl_feel(&patterns[i], (tpl_kind)i);
+                bars &= SEQ_KEPT - 1U;
+                patterns[i].bars = (uint8_t)(bars > ARR_SEQ_BARS ? ARR_SEQ_BARS : bars);
+                for (part = 0; part < ARR_PARTS; part++)
+                    vb_copy(patterns[i].step[part], record.sequence[i].step[part], ARR_SEQ_STEPS);
+                arr_clamp(a);
+                arr_pattern_clamp(&patterns[i]);
+            }
+        if (record.magic >= STORE_MAGIC_5)
+            for (i = 0; i < (record.magic == STORE_MAGIC_5 ? V5_TEMPLATES : record.magic == STORE_MAGIC_6 ? V6_TEMPLATES
+                             : FM1_VERBALIZER_TEMPLATES); i++) {
+                arrangement *a = &songs[SLOT_TEMPLATE + i];
+
+                if (!record.template[i].used)
+                    continue;
+                templates[i] = record.template[i].settings;
+                templates[i].kind = (uint8_t)i;
+                a->tempo = record.template[i].tempo;
+                tpl_clamp(&templates[i]);
+                tpl_expand(&templates[i], a, &patterns[FM1_VERBALIZER_SEQUENCES + i]);
+                arr_clamp(a);
+            }
+        song = (uint8_t)song_from_store(record.song);
         slot = record.slot < FM1_VERBALIZER_SONGS ? record.slot : 0;
-        song = record.song < FM1_SONG_ARRANGEMENT + FM1_VERBALIZER_SONGS ? record.song : 0;
+        slot = (uint8_t)slot_of(song);
         (void)fm1_verbalizer_commit();
         (void)fm1_verbalizer_set_stereo(record.stereo);
         (void)fm1_verbalizer_set_crackle(record.crackle);
@@ -513,14 +733,15 @@ STORE_CODE int fm1_verbalizer_load(uint32_t offset)
 STORE_CODE int fm1_verbalizer_save(uint32_t offset, int replace)
 {
     const uint8_t *sector = fm1_flash_map(offset, FM1_FLASH_SECTOR_BYTES);
-    unsigned i;
+    unsigned i, part;
 
     if (!sector || fm1_flash_read(offset, &record, sizeof record))
         return -1;
     /* Only ever erase a blank sector or an earlier record, unless the
      * player has chosen to replace what is there. */
-    if (record.magic != STORE_MAGIC && record.magic != STORE_MAGIC_2 &&
-        record.magic != STORE_MAGIC_1 && !replace)
+    if (record.magic != STORE_MAGIC && record.magic != STORE_MAGIC_6 && record.magic != STORE_MAGIC_5 &&
+        record.magic != STORE_MAGIC_4 && record.magic != STORE_MAGIC_3 &&
+        record.magic != STORE_MAGIC_2 && record.magic != STORE_MAGIC_1 && !replace)
         for (i = 0; i < FM1_FLASH_SECTOR_BYTES; i++)
             if (sector[i] != 0xff)
                 return FM1_VERBALIZER_SECTOR_IN_USE;
@@ -533,11 +754,26 @@ STORE_CODE int fm1_verbalizer_save(uint32_t offset, int replace)
     record.stereo = stereo_wanted;
     record.crackle = crackle_on;
     record.sync = sync_mode;
-    record.song = song;
-    record.slot = slot;
+    record.song = (uint8_t)song_to_store(song);
+    record.slot = slot < FM1_VERBALIZER_SONGS ? slot : 0;
     songs_init();
     for (i = 0; i < FM1_VERBALIZER_SONGS; i++)
         record.songs[i] = songs[i];
+    for (i = 0; i < FM1_VERBALIZER_SEQUENCES; i++) {
+        const arrangement *a = &songs[SLOT_SEQUENCE + i];
+
+        vb_copy(record.sequence[i].part, a->part, sizeof a->part);
+        record.sequence[i].tempo = a->tempo;
+        record.sequence[i].knobs = a->knobs;
+        record.sequence[i].bars = (uint8_t)(patterns[i].bars | SEQ_KEPT | (patterns[i].lift[0] ? SEQ_FEEL : 0U));
+        for (part = 0; part < ARR_PARTS; part++)
+            vb_copy(record.sequence[i].step[part], patterns[i].step[part], ARR_SEQ_STEPS);
+    }
+    for (i = 0; i < FM1_VERBALIZER_TEMPLATES; i++) {
+        record.template[i].used = 1;
+        record.template[i].tempo = songs[SLOT_TEMPLATE + i].tempo;
+        record.template[i].settings = templates[i];
+    }
     record.check = check_of(&record, offsetof(struct stored, check));
     if (fm1_flash_erase(offset) || fm1_flash_write(offset, &record, sizeof record))
         return -1;
@@ -573,6 +809,8 @@ int fm1_verbalizer_midi(const uint8_t *message, size_t bytes)
     }
     flags = queue_lock();
     result = put(message[0], bytes > 1 ? message[1] : 0, bytes > 2 ? message[2] : 0);
+    if (!result && events_on && message[0] < 0xa0 && bytes == 3)
+        note_event(message[0], message[1] & 127U, message[2]);
     queue_unlock(flags);
     return result;
 }
@@ -635,6 +873,7 @@ FM1_AUDIO_CODE void fm1_verbalizer_render(int32_t *output, unsigned frames)
     if (mail_full) {
         /* the arrangement the control task chose or edited */
         instrument.arr.a = mail;
+        instrument.arr.pat = mail_pattern;
         mail_full = 0;
     }
     while (queue_out != queue_in) {
